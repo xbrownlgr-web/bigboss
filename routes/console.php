@@ -61,3 +61,15 @@ Schedule::command('bigboss:send-auto-emails')
     ->dailyAt('10:00')
     ->timezone('Africa/Porto-Novo')
     ->withoutOverlapping(30);
+
+// Rappels push Black Friday (09h00 et 18h30 heure du Bénin) pendant les 5 jours de promo ;
+// s'arrête automatiquement dès que la date de fin est dépassée.
+Schedule::command('bigboss:send-black-friday-reminder', ['--slot' => 'morning'])
+    ->dailyAt('09:00')
+    ->timezone('Africa/Porto-Novo')
+    ->withoutOverlapping(15);
+
+Schedule::command('bigboss:send-black-friday-reminder', ['--slot' => 'evening'])
+    ->dailyAt('18:30')
+    ->timezone('Africa/Porto-Novo')
+    ->withoutOverlapping(15);
