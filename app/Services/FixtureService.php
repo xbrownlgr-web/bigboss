@@ -149,6 +149,132 @@ class FixtureService
     }
 
     /**
+     * Détails d'événements d'un match terminé (cartons jaunes et buteurs réels) via Highlightly
+     * /matches/{id}, mis en cache 24 h. Sert au règlement automatique des modules Cartons et Buteurs.
+     *
+     * @return array{yellow_cards: ?array{home: int, away: int, total: int}, scorers: ?array<int, string>}|null
+     */
+    public function matchEvents(int $fixtureId): ?array
+    {
+        if ($fixtureId <= 0) {
+            return null;
+        }
+
+        $cacheKey = 'highlightly:match_events:' . $fixtureId;
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached)) {
+            return $cached;
+        }
+
+        $key = AppSetting::value('highlightly_api_key');
+        if (! $key) {
+            return null;
+        }
+
+        try {
+            $response = Http::timeout(15)
+                ->withHeaders(['x-rapidapi-key' => $key])
+                ->get(self::ENDPOINT . '/' . $fixtureId);
+        } catch (Throwable) {
+            return null;
+        }
+
+        if (! $response->successful()) {
+            return null;
+        }
+
+        $json = $response->json();
+        $match = is_array($json) && array_is_list($json) ? ($json[0] ?? null) : $json;
+
+        if (! is_array($match)) {
+            return null;
+        }
+
+        $state = (string) ($match['state']['description'] ?? '');
+        if (! in_array($state, self::SETTLED_STATES, true)) {
+            return null;
+        }
+
+        $homeId = (int) ($match['homeTeam']['id'] ?? 0);
+        $awayId = (int) ($match['awayTeam']['id'] ?? 0);
+        $homeName = mb_strtolower(trim((string) ($match['homeTeam']['name'] ?? '')));
+        $awayName = mb_strtolower(trim((string) ($match['awayTeam']['name'] ?? '')));
+
+        $events = $match['events'] ?? null;
+        $yellowHome = 0;
+        $yellowAway = 0;
+        $yellowTotal = 0;
+        $hasYellowData = false;
+        $scorers = [];
+        $hasEventsArray = is_array($events);
+
+        if ($hasEventsArray) {
+            $hasYellowData = true;
+            foreach ($events as $ev) {
+                if (! is_array($ev)) {
+                    continue;
+                }
+                $type = mb_strtolower(trim((string) ($ev['type'] ?? '')));
+                $teamId = (int) ($ev['team']['id'] ?? 0);
+                $teamName = mb_strtolower(trim((string) ($ev['team']['name'] ?? '')));
+                $player = trim((string) ($ev['player'] ?? $ev['playerName'] ?? ''));
+
+                if (str_contains($type, 'yellow')) {
+                    $yellowTotal++;
+                    if (($homeId > 0 && $teamId === $homeId) || ($homeName !== '' && $teamName === $homeName)) {
+                        $yellowHome++;
+                    } elseif (($awayId > 0 && $teamId === $awayId) || ($awayName !== '' && $teamName === $awayName)) {
+                        $yellowAway++;
+                    }
+                } elseif (
+                    str_contains($type, 'goal')
+                    && ! str_contains($type, 'own')
+                    && ! str_contains($type, 'missed')
+                    && ! str_contains($type, 'disallowed')
+                    && $player !== ''
+                ) {
+                    $scorers[] = $player;
+                }
+            }
+        }
+
+        // Repli sur statistics si disponible (ex. Yellow Cards).
+        if (! $hasYellowData && is_array($match['statistics'] ?? null)) {
+            $statHome = null;
+            $statAway = null;
+            foreach ($match['statistics'] as $teamStat) {
+                $tId = (int) ($teamStat['team']['id'] ?? 0);
+                foreach ($teamStat['statistics'] ?? [] as $row) {
+                    $name = mb_strtolower((string) ($row['displayName'] ?? $row['name'] ?? ''));
+                    if (str_contains($name, 'yellow card')) {
+                        $val = (int) ($row['value'] ?? 0);
+                        if ($homeId > 0 && $tId === $homeId) {
+                            $statHome = $val;
+                        } elseif ($awayId > 0 && $tId === $awayId) {
+                            $statAway = $val;
+                        }
+                    }
+                }
+            }
+            if ($statHome !== null && $statAway !== null) {
+                $hasYellowData = true;
+                $yellowHome = $statHome;
+                $yellowAway = $statAway;
+                $yellowTotal = $statHome + $statAway;
+            }
+        }
+
+        $parsed = [
+            'yellow_cards' => $hasYellowData ? ['home' => $yellowHome, 'away' => $yellowAway, 'total' => $yellowTotal] : null,
+            'scorers' => $hasEventsArray ? $scorers : null,
+        ];
+
+        Cache::put($cacheKey, $parsed, now()->addHours(24));
+
+        return $parsed;
+    }
+
+    /**
      * @return array<int, array<string, mixed>>
      */
     private function matchesOn(string $date): array

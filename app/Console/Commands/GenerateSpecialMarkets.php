@@ -274,6 +274,12 @@ class GenerateSpecialMarkets extends Command
             : now()->setTimezone(PronosticRules::TIMEZONE);
 
         $event = [
+            'fixture_id' => $carton['fixture_id'] ?? null,
+            'league_id' => $carton['league_id'] ?? null,
+            'sport' => 'football',
+            'selection_key' => $carton['selection_key'] ?? null,
+            'line' => $carton['line'] ?? null,
+            'target_side' => $carton['target_side'] ?? 'total',
             'match' => $carton['match'],
             'competition' => $carton['competition'],
             'kickoff' => $carton['kickoff'],
@@ -320,6 +326,10 @@ class GenerateSpecialMarkets extends Command
             : now()->setTimezone(PronosticRules::TIMEZONE);
 
         $event = [
+            'fixture_id' => $buteur['fixture_id'] ?? null,
+            'league_id' => $buteur['league_id'] ?? null,
+            'sport' => 'football',
+            'selection_key' => $buteur['selection_key'] ?? 'anytime_scorer',
             'match' => $buteur['match'],
             'competition' => $buteur['competition'],
             'kickoff' => $buteur['kickoff'],

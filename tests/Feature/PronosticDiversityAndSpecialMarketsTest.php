@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\Pronostic;
 use App\Services\AiPronosticGenerator;
+use App\Services\PronosticSettlementService;
 use App\Services\SpecialMarketsGenerator;
 use App\Services\ValueAnalyzer;
 use Illuminate\Support\Carbon;
@@ -149,5 +151,67 @@ class PronosticDiversityAndSpecialMarketsTest extends TestCase
         $this->assertSame('slavia praha vs villarreal|home', $sigHome);
         $this->assertNotSame($sigHome, $sigDc);
         $this->assertSame('slavia praha vs villarreal|over:2.5', $sigOver);
+    }
+
+    public function test_settlement_service_settles_cartons_and_buteurs_from_match_events(): void
+    {
+        $settlement = new PronosticSettlementService;
+        $results = [
+            2001 => [
+                'home' => 'Arsenal',
+                'away' => 'Bayern Munich',
+                'home_goals' => 2,
+                'away_goals' => 2,
+                'finished' => true,
+                'yellow_cards' => ['home' => 2, 'away' => 3, 'total' => 5],
+                'scorers' => ['Bukayo Saka', 'H. Kane', 'Gabriel Martinelli', 'Harry Kane'],
+            ],
+        ];
+
+        $cartonWon = new Pronostic([
+            'niveau' => 'Cartons',
+            'evenements' => [[
+                'fixture_id' => 2001,
+                'sport' => 'football',
+                'selection_key' => 'yellow_cards_over',
+                'line' => 4.5,
+                'target_side' => 'total',
+            ]],
+        ]);
+        $this->assertSame('won', $settlement->settle($cartonWon, $results));
+
+        $cartonLost = new Pronostic([
+            'niveau' => 'Cartons',
+            'evenements' => [[
+                'fixture_id' => 2001,
+                'sport' => 'football',
+                'selection_key' => 'team_yellow_cards_over',
+                'line' => 2.5,
+                'target_side' => 'home',
+            ]],
+        ]);
+        $this->assertSame('lost', $settlement->settle($cartonLost, $results));
+
+        $buteurWon = new Pronostic([
+            'niveau' => 'Buteurs',
+            'evenements' => [[
+                'fixture_id' => 2001,
+                'sport' => 'football',
+                'selection_key' => 'anytime_scorer',
+                'joueur' => 'Harry Kane',
+            ]],
+        ]);
+        $this->assertSame('won', $settlement->settle($buteurWon, $results));
+
+        $buteurLost = new Pronostic([
+            'niveau' => 'Buteurs',
+            'evenements' => [[
+                'fixture_id' => 2001,
+                'sport' => 'football',
+                'selection_key' => 'anytime_scorer',
+                'joueur' => 'Jamal Musiala',
+            ]],
+        ]);
+        $this->assertSame('lost', $settlement->settle($buteurLost, $results));
     }
 }

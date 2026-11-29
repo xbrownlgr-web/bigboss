@@ -549,14 +549,23 @@ class SpecialMarketsGenerator
                 $pronostic = "Plus de 4,5 cartons jaunes dans le match ({$match})";
                 $odd = 2.05;
                 $probPct = 53;
+                $selectionKey = 'yellow_cards_over';
+                $line = 4.5;
+                $targetSide = 'total';
             } elseif ($homeOdd && $awayOdd && $awayOdd > $homeOdd * 1.45 && $away !== '') {
                 $pronostic = "Plus de 2,5 cartons jaunes pour {$away}";
                 $odd = 1.95;
                 $probPct = 55;
+                $selectionKey = 'team_yellow_cards_over';
+                $line = 2.5;
+                $targetSide = 'away';
             } else {
                 $pronostic = "Plus de 3,5 cartons jaunes dans le match ({$match})";
                 $odd = 1.90;
                 $probPct = 56;
+                $selectionKey = 'yellow_cards_over';
+                $line = 3.5;
+                $targetSide = 'total';
             }
 
             $value = round((($probPct / 100) * $odd) - 1, 3);
@@ -567,6 +576,11 @@ class SpecialMarketsGenerator
             $scored[] = [
                 'score' => $intensity,
                 'pick' => [
+                    'fixture_id' => $fixture['id'] ?? null,
+                    'league_id' => $fixture['league_id'] ?? null,
+                    'selection_key' => $selectionKey,
+                    'line' => $line,
+                    'target_side' => $targetSide,
                     'match' => $match,
                     'competition' => $competition,
                     'home' => $home,
@@ -657,6 +671,9 @@ class SpecialMarketsGenerator
                 $penText = $penalties > 0 ? " (dont {$penalties} penalty" . ($penalties > 1 ? 's' : '') . ')' : '';
 
                 $pick = [
+                    'fixture_id' => $fixture['id'] ?? null,
+                    'league_id' => $fixture['league_id'] ?? null,
+                    'selection_key' => 'anytime_scorer',
                     'match' => $match,
                     'competition' => (string) ($fixture['competition'] ?? 'Football'),
                     'home' => (string) ($fixture['home'] ?? ''),
@@ -851,8 +868,14 @@ class SpecialMarketsGenerator
         }
 
         $fixture = $fixtureIndex[$this->normalizeMatch($match)] ?? null;
+        [$selectionKey, $line, $targetSide] = $this->parseCartonMarket($pronostic, $fixture);
 
         return [
+            'fixture_id' => $fixture['id'] ?? null,
+            'league_id' => $fixture['league_id'] ?? null,
+            'selection_key' => $selectionKey,
+            'line' => $line,
+            'target_side' => $targetSide,
             'match' => $fixture['match'] ?? $match,
             'competition' => $fixture['competition'] ?? '',
             'home' => $fixture['home'] ?? '',
@@ -909,8 +932,17 @@ class SpecialMarketsGenerator
         }
 
         $fixture = $fixtureIndex[$this->normalizeMatch($match)] ?? null;
+        $marcheLower = mb_strtolower($marche);
+        $scorerKey = match (true) {
+            str_contains($marcheLower, 'premier') || str_contains($marcheLower, '1er') => 'first_scorer',
+            str_contains($marcheLower, 'doubl') => 'brace',
+            default => 'anytime_scorer',
+        };
 
         return [
+            'fixture_id' => $fixture['id'] ?? null,
+            'league_id' => $fixture['league_id'] ?? null,
+            'selection_key' => $scorerKey,
             'match' => $fixture['match'] ?? $match,
             'competition' => $fixture['competition'] ?? '',
             'home' => $fixture['home'] ?? '',
@@ -1282,5 +1314,45 @@ class SpecialMarketsGenerator
         $decoded = json_decode($trimmed, true);
 
         return is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * Extrait (selection_key, line, target_side) depuis un libellé de pronostic cartons jaunes
+     * (ex. « Plus de 3,5 cartons jaunes » ou « Plus de 2,5 cartons jaunes pour Lyon »).
+     *
+     * @param array<string, mixed>|null $fixture
+     * @return array{0: ?string, 1: ?float, 2: string}
+     */
+    private function parseCartonMarket(string $pronostic, ?array $fixture): array
+    {
+        $lower = mb_strtolower($pronostic);
+        $line = null;
+
+        if (preg_match('/(\d+[.,]5)/', $lower, $m)) {
+            $line = (float) str_replace(',', '.', $m[1]);
+        }
+
+        if ($line === null) {
+            return [null, null, 'total'];
+        }
+
+        $isUnder = str_contains($lower, 'moins de') || str_contains($lower, 'under');
+        $side = 'total';
+
+        if ($fixture) {
+            $home = mb_strtolower(trim((string) ($fixture['home'] ?? '')));
+            $away = mb_strtolower(trim((string) ($fixture['away'] ?? '')));
+            if ($home !== '' && str_contains($lower, 'pour ' . $home)) {
+                $side = 'home';
+            } elseif ($away !== '' && str_contains($lower, 'pour ' . $away)) {
+                $side = 'away';
+            }
+        }
+
+        if ($isUnder) {
+            return ['yellow_cards_under', $line, $side];
+        }
+
+        return [$side === 'total' ? 'yellow_cards_over' : 'team_yellow_cards_over', $line, $side];
     }
 }

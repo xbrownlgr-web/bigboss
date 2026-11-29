@@ -8,6 +8,7 @@ use App\Services\ExpoPushService;
 use App\Services\FixtureService;
 use App\Services\OddsService;
 use App\Services\PronosticSettlementService;
+use App\Services\SpecialMarketsGenerator;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -111,6 +112,25 @@ class SettlePronostics extends Command
             ]);
         }
 
+        // Pour Cartons et Buteurs : on charge les événements du match terminé (cartons jaunes + buteurs).
+        $needsMatchEvents = ['yellow_cards_over', 'yellow_cards_under', 'team_yellow_cards_over', 'anytime_scorer', 'first_scorer', 'brace'];
+        foreach ($events as $event) {
+            $fixtureId = isset($event['fixture_id']) ? (int) $event['fixture_id'] : 0;
+            $key = (string) ($event['selection_key'] ?? '');
+            if (
+                $fixtureId > 0
+                && in_array($key, $needsMatchEvents, true)
+                && ! empty($results[$fixtureId]['finished'])
+                && ! isset($results[$fixtureId]['yellow_cards'])
+                && ! isset($results[$fixtureId]['scorers'])
+            ) {
+                $details = $this->fixtures->matchEvents($fixtureId);
+                if (is_array($details)) {
+                    $results[$fixtureId] = [...$results[$fixtureId], ...$details];
+                }
+            }
+        }
+
         $sports = collect($events)
             ->filter(fn ($event) => ($event['sport'] ?? 'football') !== 'football' && ! empty($event['odds_key']))
             ->pluck('odds_key')
@@ -139,6 +159,36 @@ class SettlePronostics extends Command
             return $this->push->sendToActiveUsers(
                 '🎯 Score exact trouvé !',
                 '✅ ' . ($event['match'] ?? 'Le match') . ' : ' . ($event['score'] ?? '') . ' — BIG BOSS avait annoncé ce score exact. Boomm 💥',
+                [
+                    'type' => 'pronostic',
+                    'event' => 'won',
+                    'pronostic_id' => $pronostic->id,
+                    'niveau' => $pronostic->niveau,
+                ],
+            );
+        }
+
+        if ($pronostic->niveau === SpecialMarketsGenerator::LEVEL_BUTEURS) {
+            $event = $pronostic->evenements[0] ?? [];
+
+            return $this->push->sendToActiveUsers(
+                '⚽ Buteur validé !',
+                '✅ ' . ($event['joueur'] ?? 'Buteur') . ' a marqué (' . ($event['match'] ?? '') . ') — BIG BOSS VIP Buteurs. Boomm 💥',
+                [
+                    'type' => 'pronostic',
+                    'event' => 'won',
+                    'pronostic_id' => $pronostic->id,
+                    'niveau' => $pronostic->niveau,
+                ],
+            );
+        }
+
+        if ($pronostic->niveau === SpecialMarketsGenerator::LEVEL_CARTONS) {
+            $event = $pronostic->evenements[0] ?? [];
+
+            return $this->push->sendToActiveUsers(
+                '🟨 Pronostic Cartons validé !',
+                '✅ ' . ($event['pronostic'] ?? 'Cartons jaunes') . ' validé — BIG BOSS VIP Cartons. Boomm 💥',
                 [
                     'type' => 'pronostic',
                     'event' => 'won',
