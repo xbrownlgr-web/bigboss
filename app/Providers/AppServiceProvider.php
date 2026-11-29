@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Mail\GmailScriptTransport;
 use App\Models\Message;
 use App\Models\Transaction;
 use App\Models\VipRequest;
@@ -32,6 +33,14 @@ class AppServiceProvider extends ServiceProvider
         Mail::extend('brevo', function () {
             return (new BrevoTransportFactory)->create(
                 new Dsn('brevo+api', 'default', (string) config('services.brevo.key'))
+            );
+        });
+
+        Mail::extend('gmail_script', function (array $config = []) {
+            return new GmailScriptTransport(
+                (string) ($config['url'] ?? env('GMAIL_SCRIPT_URL', '')),
+                (string) ($config['secret'] ?? env('GMAIL_SCRIPT_SECRET', '')),
+                (string) config('mail.from.name', 'BIG BOSS'),
             );
         });
 

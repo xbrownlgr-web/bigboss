@@ -70,6 +70,13 @@ return [
             'transport' => 'brevo',
         ],
 
+        // Envoi gratuit via Google Apps Script (HTTPS 443) : fonctionne sans Brevo ni nom de domaine.
+        'gmail_script' => [
+            'transport' => 'gmail_script',
+            'url' => env('GMAIL_SCRIPT_URL', ''),
+            'secret' => env('GMAIL_SCRIPT_SECRET', ''),
+        ],
+
         'sendmail' => [
             'transport' => 'sendmail',
             'path' => env('MAIL_SENDMAIL_PATH', '/usr/sbin/sendmail -bs -i'),
