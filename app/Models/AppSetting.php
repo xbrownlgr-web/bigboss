@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 use Throwable;
 
 class AppSetting extends Model
@@ -23,6 +24,13 @@ class AppSetting extends Model
     // - Marchés spécialisés : GrossesCotes (~30/50/60), Cartons (cartons jaunes ~2.00), Buteurs
     // - Complet : Pack « Accès VIP complet » (un seul paiement qui débloque TOUTES les catégories VIP)
     public const ALL_VIP_LEVEL = 'Complet';
+
+    // Promo Black Friday automatique (5 jours : expire automatiquement le 4 déc. 2026 à 23h59).
+    public const BLACK_FRIDAY_ENDS_AT = '2026-12-04 23:59:59';
+
+    public const BLACK_FRIDAY_SINGLE_PRICE = 2500;
+
+    public const BLACK_FRIDAY_PACK_PRICE = 5000;
 
     public const SPECIAL_LEVELS = ['GrossesCotes', 'Cartons', 'Buteurs'];
 
@@ -108,19 +116,97 @@ class AppSetting extends Model
     }
 
     /**
-     * @return array<string, array{price: ?int, details: ?string}>
+     * Promo Black Friday (5 jours) : tout le VIP à 5 000 FCFA, chaque VIP individuel à 2 500 FCFA.
+     * Disparaît automatiquement dès que la date de fin est dépassée.
+     *
+     * @return array{active: bool, label: string, ends_at: string, single_price: int, pack_price: int, pack_regular_price: ?int, max_discount_percent: int}
+     */
+    public static function blackFriday(): array
+    {
+        $tz = config('app.timezone', 'Africa/Porto-Novo');
+        $configuredEnd = trim((string) self::value('black_friday_ends_at'));
+        $rawEnd = $configuredEnd !== ''
+            ? $configuredEnd
+            : (app()->runningUnitTests() ? '' : self::BLACK_FRIDAY_ENDS_AT);
+
+        if ($rawEnd === '') {
+            return [
+                'active' => false,
+                'label' => 'BLACK FRIDAY',
+                'ends_at' => Carbon::parse(self::BLACK_FRIDAY_ENDS_AT, $tz)->toIso8601String(),
+                'single_price' => self::BLACK_FRIDAY_SINGLE_PRICE,
+                'pack_price' => self::BLACK_FRIDAY_PACK_PRICE,
+                'pack_regular_price' => null,
+                'max_discount_percent' => 0,
+            ];
+        }
+
+        $endsAt = Carbon::parse($rawEnd, $tz);
+        $active = now($tz)->lessThanOrEqualTo($endsAt);
+
+        $singlePrice = (int) preg_replace('/\D+/', '', (string) self::value('black_friday_single_price')) ?: self::BLACK_FRIDAY_SINGLE_PRICE;
+        $packPrice = (int) preg_replace('/\D+/', '', (string) self::value('black_friday_pack_price')) ?: self::BLACK_FRIDAY_PACK_PRICE;
+
+        $packRegular = (int) preg_replace('/\D+/', '', (string) self::value('vip_' . strtolower(self::ALL_VIP_LEVEL) . '_price'));
+        $maxDiscount = $packRegular > $packPrice
+            ? (int) round((($packRegular - $packPrice) / $packRegular) * 100)
+            : 0;
+
+        foreach (self::VIP_LEVELS as $level) {
+            if ($level === self::ALL_VIP_LEVEL) {
+                continue;
+            }
+            $reg = (int) preg_replace('/\D+/', '', (string) self::value('vip_' . strtolower($level) . '_price'));
+            if ($reg > $singlePrice) {
+                $maxDiscount = max($maxDiscount, (int) round((($reg - $singlePrice) / $reg) * 100));
+            }
+        }
+
+        return [
+            'active' => $active,
+            'label' => 'BLACK FRIDAY',
+            'ends_at' => $endsAt->toIso8601String(),
+            'single_price' => $singlePrice,
+            'pack_price' => $packPrice,
+            'pack_regular_price' => $packRegular > 0 ? $packRegular : null,
+            'max_discount_percent' => $maxDiscount,
+        ];
+    }
+
+    /**
+     * @return array<string, array{price: ?int, regular_price: ?int, discount_percent: ?int, price_week: ?int, details: ?string}>
      */
     public static function vipOffers(): array
     {
         $offers = [];
+        $bf = self::blackFriday();
 
         foreach (self::VIP_LEVELS as $level) {
             $key = 'vip_' . strtolower($level);
-            $price = (int) preg_replace('/\D+/', '', (string) self::value($key . '_price'));
+            $regularPrice = (int) preg_replace('/\D+/', '', (string) self::value($key . '_price'));
             $priceWeek = (int) preg_replace('/\D+/', '', (string) self::value($key . '_price_week'));
 
+            $effectivePrice = $regularPrice > 0 ? $regularPrice : null;
+            $shownRegular = null;
+            $discountPercent = null;
+
+            if ($bf['active']) {
+                $promo = $level === self::ALL_VIP_LEVEL ? $bf['pack_price'] : $bf['single_price'];
+                $effectivePrice = $promo;
+                if ($regularPrice > $promo) {
+                    $shownRegular = $regularPrice;
+                    $discountPercent = (int) round((($regularPrice - $promo) / $regularPrice) * 100);
+                }
+                // Ne pas proposer un tarif semaine plus cher que le mois promo Black Friday.
+                if ($priceWeek >= $promo) {
+                    $priceWeek = 0;
+                }
+            }
+
             $offers[$level] = [
-                'price' => $price > 0 ? $price : null,
+                'price' => $effectivePrice,
+                'regular_price' => $shownRegular,
+                'discount_percent' => $discountPercent,
                 // Abonnement à la semaine (facultatif) : essai payant moins engageant que le mois.
                 'price_week' => $priceWeek > 0 ? $priceWeek : null,
                 'details' => trim((string) self::value($key . '_details')) ?: null,
@@ -157,6 +243,7 @@ class AppSetting extends Model
             // seulement, indicatif compris) pour le lien wa.me avec le message pré-écrit.
             'vip' => [
                 'whatsapp' => preg_replace('/\D+/', '', (string) self::value('vip_whatsapp_number')) ?: null,
+                'black_friday' => self::blackFriday(),
                 'offers' => self::vipOffers(),
                 // Coupons VIP gagnés sur les 30 derniers jours, par niveau (argument de vente).
                 'stats' => app(\App\Services\VipService::class)->stats(),

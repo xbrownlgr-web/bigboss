@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AppSetting;
 use App\Models\Pronostic;
 use App\Services\AiPronosticGenerator;
 use App\Services\PronosticSettlementService;
@@ -213,5 +214,44 @@ class PronosticDiversityAndSpecialMarketsTest extends TestCase
             ]],
         ]);
         $this->assertSame('lost', $settlement->settle($buteurLost, $results));
+    }
+
+    public function test_black_friday_applies_2500_single_and_5000_pack_for_5_days_then_reverts(): void
+    {
+        cache()->forever('app_setting_black_friday_ends_at', AppSetting::BLACK_FRIDAY_ENDS_AT);
+        cache()->forever('app_setting_vip_complet_price', '30000');
+        cache()->forever('app_setting_vip_gold_price', '8000');
+
+        try {
+            Carbon::setTestNow(Carbon::parse('2026-11-30 12:00:00', config('app.timezone', 'Africa/Porto-Novo')));
+
+            $bf = AppSetting::blackFriday();
+            $this->assertTrue($bf['active']);
+            $this->assertSame(2500, $bf['single_price']);
+            $this->assertSame(5000, $bf['pack_price']);
+            $this->assertSame(83, $bf['max_discount_percent']);
+
+            $offers = AppSetting::vipOffers();
+            $this->assertSame(5000, $offers[AppSetting::ALL_VIP_LEVEL]['price']);
+            $this->assertSame(83, $offers[AppSetting::ALL_VIP_LEVEL]['discount_percent']);
+            $this->assertSame(2500, $offers['Gold']['price']);
+            $this->assertSame(69, $offers['Gold']['discount_percent']);
+            $this->assertSame(2500, $offers['Platinum']['price']);
+            $this->assertSame(2500, $offers['Cartons']['price']);
+            $this->assertSame(2500, $offers['Buteurs']['price']);
+
+            // Après les 5 jours, la promo disparaît automatiquement.
+            Carbon::setTestNow(Carbon::parse('2026-12-05 00:05:00', config('app.timezone', 'Africa/Porto-Novo')));
+            $bfAfter = AppSetting::blackFriday();
+            $this->assertFalse($bfAfter['active']);
+            $offersAfter = AppSetting::vipOffers();
+            $this->assertSame(8000, $offersAfter['Gold']['price']);
+            $this->assertNull($offersAfter['Gold']['discount_percent']);
+        } finally {
+            Carbon::setTestNow();
+            cache()->forget('app_setting_black_friday_ends_at');
+            cache()->forget('app_setting_vip_complet_price');
+            cache()->forget('app_setting_vip_gold_price');
+        }
     }
 }

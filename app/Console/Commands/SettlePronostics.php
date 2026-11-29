@@ -168,6 +168,21 @@ class SettlePronostics extends Command
             );
         }
 
+        if ($pronostic->niveau === SpecialMarketsGenerator::LEVEL_GROSSES_COTES) {
+            $odd = number_format((float) ($pronostic->cote_totale ?? $pronostic->odds), 2, ',', ' ');
+
+            return $this->push->sendToActiveUsers(
+                '🔥 Grosse cote validée !',
+                "🏆 Le combiné VIP Grosses cotes (cote {$odd}) est validé ! Boomm 💥",
+                [
+                    'type' => 'pronostic',
+                    'event' => 'won',
+                    'pronostic_id' => $pronostic->id,
+                    'niveau' => $pronostic->niveau,
+                ],
+            );
+        }
+
         if ($pronostic->niveau === SpecialMarketsGenerator::LEVEL_BUTEURS) {
             $event = $pronostic->evenements[0] ?? [];
 
