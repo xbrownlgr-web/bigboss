@@ -82,6 +82,7 @@ class SettlePronostics extends Command
 
             if ($verdict === 'won' && ! $pronostic->result_notified_at) {
                 $notified += $this->notifyWon($pronostic);
+                app(\App\Services\PronosticEmailService::class)->notifyValidated($pronostic);
                 $pronostic->update(['result_notified_at' => now()]);
                 $won++;
             }

@@ -29,19 +29,34 @@ class ExpoPushService
     public function sendToUsers(Builder $users, string $title, string $body, array $data = []): int
     {
         $sent = 0;
+        $seenTokens = [];
 
         $users
             ->where('is_active', true)
             ->whereNotNull('fcm_token')
             ->where('fcm_token', 'like', 'ExponentPushToken[%')
             ->select(['id', 'fcm_token'])
-            ->chunkById(self::BATCH_SIZE, function ($users) use ($title, $body, $data, &$sent) {
-                $messages = $users
+            ->chunkById(self::BATCH_SIZE, function ($users) use ($title, $body, $data, &$sent, &$seenTokens) {
+                $uniqueUsers = $users->filter(function (User $user) use (&$seenTokens) {
+                    $tok = (string) $user->fcm_token;
+                    if ($tok === '' || isset($seenTokens[$tok])) {
+                        return false;
+                    }
+                    $seenTokens[$tok] = true;
+
+                    return true;
+                });
+
+                if ($uniqueUsers->isEmpty()) {
+                    return;
+                }
+
+                $messages = $uniqueUsers
                     ->map(fn (User $user) => $this->message($user->fcm_token, $title, $body, $data))
                     ->values()
                     ->all();
 
-                if ($this->post($messages, ['user_ids' => $users->pluck('id')->all()])) {
+                if ($this->post($messages, ['user_ids' => $uniqueUsers->pluck('id')->all()])) {
                     $sent += count($messages);
                 }
             });

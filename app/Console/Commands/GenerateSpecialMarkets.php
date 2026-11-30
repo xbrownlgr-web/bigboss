@@ -205,6 +205,12 @@ class GenerateSpecialMarkets extends Command
 
         $this->notify($created);
 
+        // Envoi d'un e-mail de conversion pour la première Grosse cote / Carton / Buteur publiée.
+        $emailService = app(\App\Services\PronosticEmailService::class);
+        foreach ($created as $p) {
+            $emailService->notifyPublished($p);
+        }
+
         $summary = collect($created)->countBy('niveau')->map(fn ($n, $lvl) => "{$n} {$lvl}")->implode(', ');
 
         return $this->finish($slot, PronosticRun::STATUS_PUBLISHED, "Publié : {$summary}.", $created[0]->id ?? null);

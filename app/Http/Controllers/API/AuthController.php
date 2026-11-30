@@ -280,7 +280,10 @@ class AuthController extends Controller
 
     public function logout(Request $request): JsonResponse
     {
-        $request->user()->currentAccessToken()->delete();
+        $user = $request->user();
+        $user->currentAccessToken()->delete();
+        // Détache le jeton push de cet appareil pour éviter les notifications en double après déconnexion.
+        $user->forceFill(['fcm_token' => null])->save();
 
         return response()->json([
             'success' => true,
@@ -334,6 +337,13 @@ class AuthController extends Controller
                 'message' => 'Cet appareil a été banni de BIG BOSS.',
             ], 403);
         }
+
+        // Un même téléphone (fcm_token) ne doit jamais rester attaché à plusieurs comptes simultanément,
+        // sinon l'utilisateur reçoit la même notification en double/triple sur son Android.
+        User::query()
+            ->where('fcm_token', $request->fcm_token)
+            ->where('id', '!=', $user->id)
+            ->update(['fcm_token' => null]);
 
         $updates = [
             'fcm_token' => $request->fcm_token,

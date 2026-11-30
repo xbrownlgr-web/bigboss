@@ -148,6 +148,10 @@ class GenerateExactScores extends Command
         }
 
         $this->notify($created);
+
+        if (! empty($created[0])) {
+            app(\App\Services\PronosticEmailService::class)->notifyPublished($created[0]);
+        }
         $scores = collect($created)->map(fn (Pronostic $pronostic) => $pronostic->evenements[0]['match'] . ' ' . $pronostic->evenements[0]['score'])->implode(' ; ');
 
         return $this->finish($slot, PronosticRun::STATUS_PUBLISHED, count($created) . " score(s) exact(s) publié(s) : {$scores}.", $created[0]->id ?? null);
