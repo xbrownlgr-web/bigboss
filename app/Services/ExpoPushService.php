@@ -12,6 +12,9 @@ class ExpoPushService
 {
     private const ENDPOINT = 'https://exp.host/--/api/v2/push/send';
 
+    // Projet Expo officiel de BIG BOSS : tout jeton étranger (ex. Binho Flash) est purgé.
+    private const EXPECTED_EXPERIENCE = '@achille62/big-boss-mobile';
+
     // Expo accepte jusqu'à 100 messages par requête.
     private const BATCH_SIZE = 100;
 
@@ -109,10 +112,47 @@ class ExpoPushService
                 ->post(self::ENDPOINT, $messages);
 
             if (! $response->successful()) {
+                $body = $response->body();
+
+                if (str_contains($body, 'PUSH_TOO_MANY_EXPERIENCE_IDS')) {
+                    $details = $response->json('errors.0.details');
+                    $foreignTokens = [];
+
+                    if (is_array($details)) {
+                        foreach ($details as $experience => $tokens) {
+                            if ($experience !== self::EXPECTED_EXPERIENCE && is_array($tokens)) {
+                                foreach ($tokens as $tok) {
+                                    if (is_string($tok) && $tok !== '') {
+                                        $foreignTokens[] = $tok;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if ($foreignTokens !== []) {
+                        $foreignTokens = array_values(array_unique($foreignTokens));
+                        User::query()->whereIn('fcm_token', $foreignTokens)->update(['fcm_token' => null]);
+                        Log::warning('Jetons Expo étrangers purgés de BIG BOSS.', [
+                            'count' => count($foreignTokens),
+                            'tokens' => $foreignTokens,
+                        ]);
+
+                        $cleanMessages = array_values(array_filter(
+                            $messages,
+                            fn (array $m) => ! in_array($m['to'] ?? '', $foreignTokens, true),
+                        ));
+
+                        return $cleanMessages !== []
+                            ? $this->post($cleanMessages, [...$context, 'purged_foreign' => count($foreignTokens)], $errors)
+                            : false;
+                    }
+                }
+
                 Log::warning('Notification Expo non envoyée.', [
                     ...$context,
                     'status' => $response->status(),
-                    'body' => $response->body(),
+                    'body' => $body,
                 ]);
 
                 return false;
