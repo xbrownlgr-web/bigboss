@@ -83,7 +83,18 @@ class SendScheduledPronosticNotification extends Command
         }
 
         $level = $pronostic->niveau ?: 'Starter';
-        $odd = number_format((float) ($pronostic->cote_totale ?? $pronostic->odds), 2);
+        $oddValue = (float) ($pronostic->cote_totale ?? $pronostic->odds);
+        $showOdd = $oddValue >= 2.0;
+        $odd = number_format($oddValue, 2);
+        $oddTitle = $showOdd ? " · cote {$odd}" : '';
+        $oddInline = $showOdd ? " (cote {$odd})" : '';
+
+        $rawMatch = trim((string) ($pronostic->evenements[0]['match'] ?? ''));
+        if ($rawMatch === '' && ! in_array(strtolower((string) $pronostic->team_home), ['', 'coupon', 'score'], true)) {
+            $rawMatch = trim($pronostic->team_home . ' vs ' . $pronostic->team_away);
+        }
+        $match = $rawMatch !== '' && $rawMatch !== 'vs' ? $rawMatch : null;
+
         $data = [
             'type' => 'pronostic',
             'event' => 'published',
@@ -92,18 +103,17 @@ class SendScheduledPronosticNotification extends Command
         ];
 
         if ($level === ExactScoreGenerator::LEVEL) {
-            // Score exact : notifié dès qu'il est trouvé. Les abonnés (Score ou Pack Complet) voient
-            // le match ; les autres reçoivent une invitation (sans le score).
+            // Score exact : notifié dès qu'il est trouvé (jamais le score dans la notif ; cote affichée si >= 2.00).
             $subscriberIds = VipSubscription::query()
                 ->active()
                 ->whereIn('level', [$level, AppSetting::ALL_VIP_LEVEL])
                 ->select('user_id');
-            $match = $pronostic->evenements[0]['match'] ?? trim($pronostic->team_home . ' vs ' . $pronostic->team_away);
+            $matchLabel = $match ?? 'Match du jour';
 
             $push->sendToUsers(
                 User::query()->whereIn('id', $subscriberIds),
-                '🎯 Nouveau score exact',
-                "{$match} : votre score exact est disponible dans BIG BOSS.",
+                "🎯 Nouveau score exact{$oddTitle}",
+                "{$matchLabel} : votre score exact{$oddInline} est disponible dans BIG BOSS.",
                 $data,
             );
 
@@ -114,8 +124,8 @@ class SendScheduledPronosticNotification extends Command
                 Cache::put($teaserKey, (int) Cache::get($teaserKey, 0) + 1, now()->addDays(2));
                 $push->sendToUsers(
                     User::query()->whereNotIn('id', $subscriberIds),
-                    '🎯 Un score exact vient d’être trouvé',
-                    "{$match} : le score exact est réservé aux membres Score exact. Jette un coup d’œil !",
+                    "🎯 Un score exact vient d’être trouvé{$oddTitle}",
+                    "{$matchLabel} : score exact{$oddInline} réservé aux membres VIP. Jette un coup d’œil !",
                     $data,
                 );
             }
@@ -126,14 +136,17 @@ class SendScheduledPronosticNotification extends Command
                 ->whereIn('level', [$level, AppSetting::ALL_VIP_LEVEL])
                 ->select('user_id');
 
-            // Abonné actif du niveau (ou Pack Complet) : il reçoit le pronostic suivi de sa cote.
+            // Abonné actif du niveau (ou Pack Complet) : cote affichée uniquement si >= 2.00, jamais le pronostic.
             $push->sendToUsers(
                 User::query()->whereIn('id', $subscriberIds),
-                "💎 Coupon {$offerName} · cote {$odd}",
-                "Votre analyse est disponible dans l’application BIG BOSS.",
+                "💎 Coupon {$offerName}{$oddTitle}",
+                $match
+                    ? "{$match} : votre analyse est disponible dans l’application BIG BOSS."
+                    : "Votre analyse est disponible dans l’application BIG BOSS.",
                 $data,
             );
-            // Les non-abonnés ne reçoivent que quelques annonces par jour, sans la cote ni les matchs.
+
+            // Non-abonnés : événement + cote si >= 2.00, sans jamais révéler le pronostic.
             $teaserKey = 'pronostics:vip_teasers:' . now()->setTimezone(config('app.timezone'))->toDateString();
             $maxTeasers = (int) (AppSetting::value('ai_vip_teasers_per_day') ?? 2);
 
@@ -141,15 +154,19 @@ class SendScheduledPronosticNotification extends Command
                 Cache::put($teaserKey, (int) Cache::get($teaserKey, 0) + 1, now()->addDays(2));
                 $push->sendToUsers(
                     User::query()->whereNotIn('id', $subscriberIds),
-                    "👀 Nouveau pronostic {$offerName}",
-                    "Un nouveau pronostic est disponible dans {$offerName}. Jette un coup d’œil dans l’application !",
+                    "👀 Nouveau pronostic {$offerName}{$oddTitle}",
+                    $match
+                        ? "{$match} : nouveau pronostic{$oddInline} disponible dans {$offerName}. Jette un coup d’œil !"
+                        : "Un nouveau pronostic{$oddInline} est disponible dans {$offerName}. Jette un coup d’œil dans l’application !",
                     $data,
                 );
             }
         } else {
             $push->sendToActiveUsers(
-                '🔥 Nouveau pronostic disponible',
-                "⚽ {$level} - cote {$odd} disponible maintenant sur BIG BOSS.",
+                "🔥 Nouveau pronostic disponible{$oddTitle}",
+                $match
+                    ? "⚽ {$level} · {$match}{$oddInline} disponible maintenant sur BIG BOSS."
+                    : "⚽ {$level}{$oddInline} disponible maintenant sur BIG BOSS.",
                 $data,
             );
         }
