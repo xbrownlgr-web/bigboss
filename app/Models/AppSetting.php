@@ -25,8 +25,8 @@ class AppSetting extends Model
     // - Complet : Pack « Accès VIP complet » (un seul paiement qui débloque TOUTES les catégories VIP)
     public const ALL_VIP_LEVEL = 'Complet';
 
-    // Promo Black Friday automatique (5 jours : expire automatiquement le 4 déc. 2026 à 23h59).
-    public const BLACK_FRIDAY_ENDS_AT = '2026-12-04 23:59:59';
+    // Promo Black Friday prolongée automatiquement jusqu'au 5 janv. 2027 à 23h59.
+    public const BLACK_FRIDAY_ENDS_AT = '2027-01-05 23:59:59';
 
     public const BLACK_FRIDAY_SINGLE_PRICE = 2500;
 
