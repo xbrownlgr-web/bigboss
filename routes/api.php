@@ -56,6 +56,7 @@ Route::prefix('v1')->group(function () {
         // Mode administrateur de l'application (compte admin connecté dans l'app).
         Route::middleware('admin')->prefix('admin')->group(function () {
             Route::get('/summary', [AdminAppController::class, 'summary']);
+            Route::get('/dashboard', [AdminAppController::class, 'dashboard']);
             Route::get('/conversations', [AdminAppController::class, 'conversations']);
             Route::get('/conversations/{userId}', [AdminAppController::class, 'conversation'])->whereNumber('userId');
             Route::post('/conversations/{userId}', [AdminAppController::class, 'reply'])->whereNumber('userId')->middleware('throttle:60,1');

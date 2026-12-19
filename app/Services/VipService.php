@@ -6,10 +6,13 @@ use App\Models\AppSetting;
 use App\Models\Pronostic;
 use App\Models\User;
 use App\Models\VipRequest;
+use App\Models\VipSale;
 use App\Models\VipSubscription;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Throwable;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -56,13 +59,16 @@ class VipService
      * Activation à la main depuis l'admin : n'importe quelle offre (Score exact comprise), pour
      * la durée choisie (ajoutée à la fin actuelle si l'abonnement est encore actif).
      */
-    public function grantManual(int $userId, string $level, int $days): VipSubscription
+    public function grantManual(int $userId, string $level, int $days, ?int $amount = null, ?int $adminId = null): VipSubscription
     {
         if (! self::isVipLevel($level)) {
             throw new InvalidArgumentException("Niveau VIP inconnu : {$level}");
         }
 
-        $subscription = $this->addDays($userId, $level, max(1, $days));
+        $safeDays = max(1, $days);
+        $subscription = $this->addDays($userId, $level, $safeDays);
+        $recordedAmount = $amount !== null ? max(0, $amount) : self::resolveDefaultPrice($level, $safeDays);
+        $this->recordSale($userId, $level, VipSale::SOURCE_MANUAL, $safeDays, $recordedAmount, null, $adminId);
         [$name, $plan, $items] = $this->labels($subscription->level);
 
         $this->push->sendToUser(
@@ -75,6 +81,47 @@ class VipService
         $this->notifyVipByBrevo($subscription);
 
         return $subscription;
+    }
+
+    public static function resolveDefaultPrice(string $level, int $days = self::DURATION_DAYS): int
+    {
+        $offer = AppSetting::vipOffers()[$level] ?? [];
+
+        if ($days <= 7 && ! empty($offer['price_week'])) {
+            return (int) $offer['price_week'];
+        }
+
+        return (int) ($offer['price'] ?? 0);
+    }
+
+    private function recordSale(
+        int $userId,
+        string $level,
+        string $source,
+        int $days,
+        int $amount,
+        ?string $reference = null,
+        ?int $recordedBy = null,
+    ): void {
+        try {
+            VipSale::query()->create([
+                'user_id' => $userId,
+                'level' => $level,
+                'source' => $source,
+                'days' => max(1, $days),
+                'amount' => max(0, $amount),
+                'reference' => $reference,
+                'recorded_by' => $recordedBy,
+                'sold_at' => now(),
+            ]);
+        } catch (Throwable $exception) {
+            Log::warning('Journal vente VIP non enregistré.', [
+                'user_id' => $userId,
+                'level' => $level,
+                'source' => $source,
+                'error' => $exception->getMessage(),
+            ]);
+        }
     }
 
     public static function durationLabel(int $days): string
@@ -170,6 +217,16 @@ class VipService
                 'activated_by' => $admin->id,
             ]);
 
+            $this->recordSale(
+                $request->user_id,
+                $request->level,
+                VipSale::SOURCE_WHATSAPP,
+                self::DURATION_DAYS,
+                (int) ($request->price ?? self::resolveDefaultPrice($request->level, self::DURATION_DAYS)),
+                $request->key,
+                $admin->id,
+            );
+
             return $subscription;
         });
 
@@ -209,9 +266,11 @@ class VipService
      * Active (ou prolonge) un VIP après un paiement en ligne réussi (MAKETOU), puis notifie.
      * $days = 7 pour un abonnement à la semaine, 30 (par défaut) pour le mois complet.
      */
-    public function grantPaid(int $userId, string $level, int $days = self::DURATION_DAYS): VipSubscription
+    public function grantPaid(int $userId, string $level, int $days = self::DURATION_DAYS, ?int $amount = null, ?string $reference = null): VipSubscription
     {
         $subscription = $this->addDays($userId, $level, $days);
+        $recordedAmount = $amount !== null && $amount > 0 ? $amount : self::resolveDefaultPrice($level, $days);
+        $this->recordSale($userId, $level, VipSale::SOURCE_MAKETOU, $days, $recordedAmount, $reference);
         $duration = $days <= 7 ? 'semaine' : 'mois';
         [$name, $plan, $items] = $this->labels($subscription->level);
 
@@ -234,6 +293,7 @@ class VipService
     public function grantFree(int $userId, string $level): VipSubscription
     {
         $subscription = $this->addDays($userId, $level, self::DURATION_DAYS);
+        $this->recordSale($userId, $level, VipSale::SOURCE_FREE, self::DURATION_DAYS, 0);
 
         $this->push->sendToUser(
             $subscription->user,

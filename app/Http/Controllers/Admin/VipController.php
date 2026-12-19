@@ -137,7 +137,7 @@ class VipController extends Controller
         }
 
         $days = (int) ($validated['custom_days'] ?? $validated['days']);
-        $subscription = $this->vip->grantManual($user->id, $validated['level'], $days);
+        $subscription = $this->vip->grantManual($user->id, $validated['level'], $days, null, $request->user()?->id);
 
         return back()->with('success', sprintf(
             '%s activé pour %s (%s), jusqu’au %s. Une notification lui a été envoyée.',
