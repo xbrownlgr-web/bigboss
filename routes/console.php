@@ -37,39 +37,49 @@ Schedule::command('binho:run-pronostic-slots')
 Schedule::command('binho:settle-pronostics')
     ->hourly()
     ->timezone('Africa/Porto-Novo')
-    ->withoutOverlapping(10);
+    ->withoutOverlapping(10)
+    ->runInBackground();
 
 // Diffuse progressivement les notifications associées aux pronostics publiés (toutes les 5 min pour économiser les RU TiDB).
 Schedule::command('binho:send-pronostic-notification')
     ->everyFiveMinutes()
     ->timezone('Africa/Porto-Novo')
-    ->withoutOverlapping(4);
+    ->withoutOverlapping(4)
+    ->runInBackground();
 
 // Rappels d'expiration des abonnements VIP (3 jours avant, puis le jour de la fin).
 Schedule::command('binho:vip-reminders')
     ->hourly()
     ->timezone('Africa/Porto-Novo')
-    ->withoutOverlapping(10);
+    ->withoutOverlapping(10)
+    ->runInBackground();
 
 // Messages vocaux du support : le son est supprimé de la base 3 jours après l'envoi.
 Schedule::command('bigboss:purge-voice-messages')
     ->hourly()
-    ->withoutOverlapping(10);
+    ->withoutOverlapping(10)
+    ->runInBackground();
 
 // E-mails automatiques Brevo (relance J+1 et offre Pack VIP J+3, plafonnés pour respecter le quota gratuit).
 Schedule::command('bigboss:send-auto-emails')
     ->dailyAt('10:00')
     ->timezone('Africa/Porto-Novo')
-    ->withoutOverlapping(30);
+    ->withoutOverlapping(30)
+    ->runInBackground();
 
-// Rappels push Black Friday (09h00 et 18h30 heure du Bénin) pendant les 5 jours de promo ;
-// s'arrête automatiquement dès que la date de fin est dépassée.
+// Rappels push Black Friday (09h00 et 18h30 heure du Bénin) avec fenêtre de rattrapage de 45 min
+// (évite tout oubli si Render redémarre ou si une tâche précédente déborde) ;
+// dédupliqué en base par date + créneau et arrêté automatiquement après la date de fin.
 Schedule::command('bigboss:send-black-friday-reminder', ['--slot' => 'morning'])
-    ->dailyAt('09:00')
+    ->everyFiveMinutes()
+    ->between('09:00', '09:45')
     ->timezone('Africa/Porto-Novo')
-    ->withoutOverlapping(15);
+    ->withoutOverlapping(15)
+    ->runInBackground();
 
 Schedule::command('bigboss:send-black-friday-reminder', ['--slot' => 'evening'])
-    ->dailyAt('18:30')
+    ->everyFiveMinutes()
+    ->between('18:30', '19:15')
     ->timezone('Africa/Porto-Novo')
-    ->withoutOverlapping(15);
+    ->withoutOverlapping(15)
+    ->runInBackground();

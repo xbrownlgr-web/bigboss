@@ -32,11 +32,20 @@ class SendBlackFridayReminder extends Command
 
         $tz = config('app.timezone', 'Africa/Porto-Novo');
         $now = now($tz);
+        $today = $now->toDateString();
         $slot = $this->option('slot') === 'evening' ? 'evening' : 'morning';
-        $dedupeKey = 'bf_reminder:' . $now->toDateString() . ':' . $slot;
+        $dbKey = 'bf_reminder_sent_' . $slot;
+        $lockKey = 'bf_reminder_lock:' . $today . ':' . $slot;
 
-        if (! Cache::add($dedupeKey, true, now()->addHours(18))) {
+        // Déduplication persistante en base (résiste aux redémarrages Render pendant la fenêtre de rattrapage).
+        if (AppSetting::query()->where('key', $dbKey)->value('value') === $today) {
             $this->info('Rappel Black Friday déjà envoyé sur ce créneau.');
+
+            return self::SUCCESS;
+        }
+
+        if (! Cache::add($lockKey, true, now()->addMinutes(10))) {
+            $this->info('Rappel Black Friday déjà en cours sur ce créneau.');
 
             return self::SUCCESS;
         }
@@ -68,12 +77,39 @@ class SendBlackFridayReminder extends Command
             ->where('level', AppSetting::ALL_VIP_LEVEL)
             ->select('user_id');
 
+        $targets = User::query()->whereNull('account_deleted_at')->whereNotIn('id', $packUserIds);
+        $eligibleWithToken = (clone $targets)
+            ->where('is_active', true)
+            ->whereNotNull('fcm_token')
+            ->where('fcm_token', 'like', 'ExponentPushToken[%')
+            ->exists();
+
         $sent = $push->sendToUsers(
-            User::query()->whereNull('account_deleted_at')->whereNotIn('id', $packUserIds),
+            $targets,
             $title,
             $body,
             ['type' => 'vip', 'event' => 'black_friday'],
         );
+
+        // Si Expo était temporairement indisponible alors qu'il y avait des appareils éligibles,
+        // on laisse le prochain passage (5 min plus tard) réessayer automatiquement.
+        if ($eligibleWithToken && $sent === 0) {
+            Cache::forget($lockKey);
+            $this->warn("Rappel Black Friday ({$slot}) en échec temporaire Expo : nouvelle tentative au prochain créneau.");
+
+            return self::FAILURE;
+        }
+
+        AppSetting::query()->updateOrCreate(
+            ['key' => $dbKey],
+            [
+                'group' => 'system',
+                'label' => 'Dernier rappel Black Friday (' . $slot . ')',
+                'value' => $today,
+                'type' => 'text',
+            ],
+        );
+        cache()->forget('app_setting_' . $dbKey);
 
         $this->info("Rappel Black Friday ({$slot}) envoyé à {$sent} appareil(s).");
 

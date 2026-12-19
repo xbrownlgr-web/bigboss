@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -107,7 +109,16 @@ class ExpoPushService
     private function post(array $messages, array $context, array &$errors = []): bool
     {
         try {
-            $response = Http::timeout(10)
+            $response = Http::connectTimeout(8)
+                ->timeout(20)
+                ->retry(
+                    2,
+                    1200,
+                    fn (Throwable $exception): bool => $exception instanceof ConnectionException
+                        || ($exception instanceof RequestException
+                            && ($exception->response->serverError() || $exception->response->status() === 429)),
+                    throw: false,
+                )
                 ->acceptJson()
                 ->post(self::ENDPOINT, $messages);
 

@@ -213,7 +213,7 @@ class AdminController extends Controller
 
     public function updateSettings(Request $request): RedirectResponse
     {
-        $settings = AppSetting::query()->get();
+        $settings = AppSetting::query()->where('group', '!=', 'system')->get();
         $time = '([01]?\d|2[0-3])[:hH][0-5]\d';
         $rules = $settings
             ->mapWithKeys(function (AppSetting $setting) use ($time) {

@@ -94,6 +94,7 @@ class AppSetting extends Model
         $order = ['brand', 'app', 'mobile_money', 'retrait', 'vip', 'payment', 'assistant', 'ia', 'videos', 'whatsapp', 'general', 'community'];
 
         return self::query()
+            ->where('group', '!=', 'system')
             ->orderBy('id')
             ->get()
             ->sortBy(function (AppSetting $setting) use ($order) {
