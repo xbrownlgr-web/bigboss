@@ -45,16 +45,17 @@ class MatchDataService
 
     /**
      * @param array<int, array<string, mixed>> $fixtures matchs déjà munis de leurs cotes (OddsService)
+     * @param int $maxMatches plafond de matchs enrichis (12 par défaut ; jusqu'à 24 pour les combinés Grosses cotes 48h)
      * @return array<int, array<string, mixed>> les matchs analysables, chacun avec une clé « data »
      */
-    public function enrich(array $fixtures): array
+    public function enrich(array $fixtures, int $maxMatches = self::MAX_MATCHES): array
     {
         $key = AppSetting::value('highlightly_api_key');
 
         // Sans cote réelle, aucune valeur ne peut être calculée : ces matchs ne sont pas analysés.
         $fixtures = collect($fixtures)
             ->filter(fn ($fixture) => ! empty($fixture['selections']))
-            ->take(self::MAX_MATCHES)
+            ->take(max(1, $maxMatches))
             ->values()
             ->all();
 
@@ -63,17 +64,22 @@ class MatchDataService
         }
 
         $requests = [];
+        $highlightlyCount = 0;
 
         foreach ($fixtures as $fixture) {
             // Championnat couvert par football-data.org (plan gratuit) et clé réglée : classement et
             // forme viennent de là, ça décharge d'autant le quota Highlightly (voir FootballDataService).
             $onFootballData = $this->footballData->covers($fixture['odds_key'] ?? null);
 
-            if (! $onFootballData && ! empty($fixture['league_id']) && ! empty($fixture['season'])) {
+            // Protège le quota gratuit Highlightly (100 req/jour) même quand $maxMatches > 12 :
+            // au-delà des 12 premiers matchs Highlightly, on s'appuie sur football-data.org + consensus cotes.
+            $canQueryHighlightly = $highlightlyCount < self::MAX_MATCHES;
+
+            if ($canQueryHighlightly && ! $onFootballData && ! empty($fixture['league_id']) && ! empty($fixture['season'])) {
                 $requests["standings:{$fixture['league_id']}:{$fixture['season']}"] = ['/standings', ['leagueId' => $fixture['league_id'], 'season' => $fixture['season']]];
             }
 
-            if (! $onFootballData) {
+            if ($canQueryHighlightly && ! $onFootballData) {
                 foreach (['home_id', 'away_id'] as $side) {
                     if (! empty($fixture[$side])) {
                         $requests["last5:{$fixture[$side]}"] = ['/last-five-games', ['teamId' => $fixture[$side]]];
@@ -85,8 +91,9 @@ class MatchDataService
             // du calcul des probabilités (ValueAnalyzer n'utilise que marché, Poisson, Highlightly).
             // L'économiser garde le quota Highlightly pour le classement, la forme et le modèle.
 
-            if (! empty($fixture['id'])) {
+            if ($canQueryHighlightly && ! empty($fixture['id'])) {
                 $requests["match:{$fixture['id']}"] = ["/matches/{$fixture['id']}", []];
+                $highlightlyCount++;
             }
         }
 

@@ -40,7 +40,12 @@ class GenerateSpecialMarkets extends Command
 
     private const WINDOW_START_MINUTES = 45;
 
-    private const WINDOW_HOURS = 18;
+    // 18h pour Cartons/Buteurs du jour ; 48h pour Grosses cotes afin de réunir assez de petites cotes ultra-sûres (1,08–1,42).
+    private const WINDOW_HOURS_SAME_DAY = 18;
+
+    private const WINDOW_HOURS_COMBINES = 48;
+
+    private const MAX_ENRICHED_MATCHES = 24;
 
     private const COLORS = [
         SpecialMarketsGenerator::LEVEL_GROSSES_COTES => '#D97706',
@@ -76,7 +81,7 @@ class GenerateSpecialMarkets extends Command
         try {
             $fixtures = $this->fixtures->upcoming(
                 now()->addMinutes(self::WINDOW_START_MINUTES),
-                now()->addHours(self::WINDOW_HOURS),
+                now()->addHours(self::WINDOW_HOURS_COMBINES),
             );
         } catch (Throwable $exception) {
             return $this->finish($slot, PronosticRun::STATUS_ERROR, 'Matchs de football indisponibles : ' . $exception->getMessage());
@@ -88,13 +93,23 @@ class GenerateSpecialMarkets extends Command
             Log::warning('Marchés spécialisés : cotes indisponibles.', ['error' => $exception->getMessage()]);
         }
 
-        $enriched = $this->matchData->enrich($fixtures);
+        $enriched = $this->matchData->enrich($fixtures, self::MAX_ENRICHED_MATCHES);
 
         if ($enriched === []) {
             return $this->finish($slot, PronosticRun::STATUS_EMPTY, 'Aucun match documenté avec cotes réelles sur la fenêtre.');
         }
 
         $enriched = $this->attachScorers($enriched);
+
+        // Cartons et Buteurs restent ciblés sur les affiches des 18 prochaines heures (repli sur 48h si aucun match).
+        $sameDayLimit = now()->addHours(self::WINDOW_HOURS_SAME_DAY);
+        $sameDayEnriched = array_values(array_filter(
+            $enriched,
+            fn (array $f) => empty($f['kickoff_at']) || Carbon::parse($f['kickoff_at'])->lte($sameDayLimit),
+        ));
+        if ($sameDayEnriched === []) {
+            $sameDayEnriched = $enriched;
+        }
 
         $dossier = $this->generator->buildDossier($enriched, $now);
         $key = AiProvider::key();
@@ -144,7 +159,7 @@ class GenerateSpecialMarkets extends Command
         $cartonsNeeded = max(0, $cartonsTarget - count($existingCartons) - count($cartons));
         if ($cartonsNeeded > 0) {
             $skipCartonMatches = [...$existingCartons, ...array_map(fn ($c) => mb_strtolower($c['match']), $cartons)];
-            $cartons = [...$cartons, ...$this->generator->buildServerCartons($enriched, $skipCartonMatches, $cartonsNeeded)];
+            $cartons = [...$cartons, ...$this->generator->buildServerCartons($sameDayEnriched, $skipCartonMatches, $cartonsNeeded)];
         }
 
         $buteurs = array_values(array_filter(
@@ -156,7 +171,7 @@ class GenerateSpecialMarkets extends Command
         $buteursNeeded = max(0, $buteursTarget - count($existingButeurs) - count($buteurs));
         if ($buteursNeeded > 0) {
             $skipButeurKeys = [...$existingButeurs, ...array_map(fn ($b) => mb_strtolower($b['match'] . '|' . $b['joueur']), $buteurs)];
-            $buteurs = [...$buteurs, ...$this->generator->buildServerButeurs($enriched, $skipButeurKeys, $buteursNeeded)];
+            $buteurs = [...$buteurs, ...$this->generator->buildServerButeurs($sameDayEnriched, $skipButeurKeys, $buteursNeeded)];
         }
 
         $wantCombines = in_array($module, ['all', 'grosses_cotes'], true);

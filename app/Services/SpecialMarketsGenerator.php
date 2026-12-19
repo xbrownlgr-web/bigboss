@@ -35,13 +35,21 @@ class SpecialMarketsGenerator
 
     public const DISCLAIMER = 'Les paris comportent un risque de perte. Les cotes élevées ont une faible probabilité de réussite. Jouez de manière responsable, réservé aux personnes majeures (18+).';
 
-    public const MIN_SELECTION_ODD = 1.25;
+    // Stratégie Option A (petites cotes ultra-sûres validées par les statistiques) :
+    // on bannit les cotes risquées > 1,42 et on empile uniquement des choix très probables (≥ 72 %).
+    public const MIN_SELECTION_ODD = 1.08;
 
-    public const MAX_SELECTION_ODD = 2.10;
+    public const MAX_SELECTION_ODD = 1.42;
 
-    public const MIN_SELECTIONS = 5;
+    public const MIN_SELECTIONS = 7;
 
-    public const MAX_SELECTIONS = 9;
+    public const MAX_SELECTIONS = 20;
+
+    public const MIN_SAFE_PROBABILITY = 0.72;
+
+    public const MIN_MARKET_PROBABILITY = 0.70;
+
+    public const MAX_MODEL_DISAGREEMENT = 0.10;
 
     public const CARTON_MIN_ODD = 1.80;
 
@@ -52,14 +60,41 @@ class SpecialMarketsGenerator
     public const BUTEUR_HIGH_RISK_ODD = 3.50;
 
     /**
-     * Fourchettes exactes exigées par le Module A.
+     * Paliers Option A (construits exclusivement à partir de petites cotes sûres 1,08–1,42).
      *
-     * @var array<string, array{label: string, target: int, min: float, max: float, default_risk: string}>
+     * @var array<string, array{label: string, target: int, min: float, max: float, min_legs: int, max_legs: int, min_prob: float, default_risk: string}>
      */
     public const TIERS = [
-        'equilibre' => ['label' => 'Équilibré', 'target' => 30, 'min' => 27.0, 'max' => 35.0, 'default_risk' => 'eleve'],
-        'ambitieux' => ['label' => 'Ambitieux', 'target' => 50, 'min' => 45.0, 'max' => 56.0, 'default_risk' => 'tres_eleve'],
-        'tres_risque' => ['label' => 'Très risqué', 'target' => 60, 'min' => 55.0, 'max' => 68.0, 'default_risk' => 'tres_eleve'],
+        'equilibre' => [
+            'label' => 'Équilibré',
+            'target' => 15,
+            'min' => 11.5,
+            'max' => 19.0,
+            'min_legs' => 7,
+            'max_legs' => 13,
+            'min_prob' => 0.76,
+            'default_risk' => 'eleve',
+        ],
+        'ambitieux' => [
+            'label' => 'Ambitieux',
+            'target' => 30,
+            'min' => 24.0,
+            'max' => 36.0,
+            'min_legs' => 10,
+            'max_legs' => 16,
+            'min_prob' => 0.74,
+            'default_risk' => 'eleve',
+        ],
+        'tres_risque' => [
+            'label' => 'Gros coup',
+            'target' => 52,
+            'min' => 44.0,
+            'max' => 62.0,
+            'min_legs' => 13,
+            'max_legs' => 20,
+            'min_prob' => 0.72,
+            'default_risk' => 'tres_eleve',
+        ],
     ];
 
     public function __construct(private readonly ValueAnalyzer $analyzer)
@@ -87,29 +122,19 @@ class SpecialMarketsGenerator
             $details = $data['details'] ?? null;
             $expected = $this->analyzer->expectedGoals($data);
 
-            $selections = [];
-            foreach ($fixture['selections'] ?? [] as $selection) {
-                $odd = (float) ($selection['cote'] ?? 0);
-                if ($odd < self::MIN_SELECTION_ODD || $odd > self::MAX_SELECTION_ODD) {
-                    continue;
-                }
-
-                $implied = $odd > 0 ? round(1 / $odd, 4) : 0.0;
-                $prob = $this->estimateSelectionProbability($selection, $fixture, $expected);
-                $line = $this->selectionLine($selection);
-                $label = $this->selectionLabel($selection, $fixture);
-
-                $selections[] = [
-                    'selection_key' => $selection['key'] ?? null,
-                    'line' => $line,
-                    'marche' => $this->marketLabel((string) ($selection['key'] ?? '')),
-                    'pronostic' => $label,
-                    'cote' => round($odd, 2),
-                    'probabilite_implicite' => round($implied * 100, 1) . ' %',
-                    'probabilite_modele' => $prob !== null ? round($prob * 100, 1) . ' %' : 'donnée non disponible',
-                    'valeur' => $prob !== null ? round(($prob * $odd) - 1, 3) : null,
-                ];
-            }
+            $safeCandidates = $this->safeSelectionsForFixture($fixture);
+            $selections = array_map(fn (array $c) => [
+                'selection_key' => $c['selection_key'],
+                'line' => $c['line'],
+                'marche' => $c['marche'],
+                'pronostic' => $c['pronostic'],
+                'cote' => $c['cote'],
+                'probabilite_marche' => round($c['prob_marche'] * 100, 1) . ' %',
+                'probabilite_modele' => round($c['prob'] * 100, 1) . ' %',
+                'probabilite_poisson' => $c['prob_poisson'] !== null ? round($c['prob_poisson'] * 100, 1) . ' %' : 'donnée non disponible',
+                'score_securite' => round($c['safety_score'] * 100, 1),
+                'valeur' => $c['valeur'],
+            ], $safeCandidates);
 
             $scorers = $fixture['scorers'] ?? [];
 
@@ -135,7 +160,7 @@ class SpecialMarketsGenerator
                 'cotes_buteurs' => ! empty($scorers)
                     ? 'estimation marché requise (fourchette 1,70 à 3,50 uniquement pour un joueur présent dans meilleurs_buteurs_saison)'
                     : 'donnée non disponible',
-                'selections_reelles_1_25_a_2_10' => $selections,
+                'selections_sures_1_08_a_1_42' => $selections,
             ];
         }
 
@@ -147,7 +172,7 @@ class SpecialMarketsGenerator
                 'Compositions officielles : non confirmées avant le coup d’envoi (baisser la confiance sur tout pari joueur et indiquer composition_confirmee=false).',
                 'Statistiques individuelles d’arbitre : utiliser le classement, l’équilibre des cotes 1N2, la forme et l’enjeu réel pour cibler 2 à 3 paris Cartons jaunes (cote indicative 1,85 à 2,25).',
                 'Buteurs : utiliser EXCLUSIVEMENT les joueurs réels fournis dans meilleurs_buteurs_saison avec les buts attendus du modèle (cote indicative 1,70 à 3,50, jamais un joueur hors liste).',
-                'Grosses cotes : pour chaque sélection, toujours recopier le champ pronostic complet en précisant le type de pari et l’équipe concernée.',
+                'Grosses cotes (Option A) : utiliser EXCLUSIVEMENT les petites cotes ultra-sûres de selections_sures_1_08_a_1_42 (1,08 à 1,42, probabilité ≥ 72 %, validées par statistiques réelles), 1 sélection max par match, pour bâtir Équilibré (~15 : 11,5–19), Ambitieux (~30 : 24–36) et Gros coup (~52 : 44–62).',
             ],
         ];
     }
@@ -158,7 +183,7 @@ class SpecialMarketsGenerator
      * @param array<string, mixed> $dossier
      * @return array<string, mixed>|null
      */
-    public function askAi(string $apiKey, array $dossier, string $targetOdds = '30 (equilibre), 50 (ambitieux), 60 (tres_risque)', int $count = 3): ?array
+    public function askAi(string $apiKey, array $dossier, string $targetOdds = '15 (equilibre: 11.5-19), 30 (ambitieux: 24-36), 52 (tres_risque / Gros coup: 44-62)', int $count = 3): ?array
     {
         $template = trim((string) AppSetting::value('ai_special_markets_instructions'));
 
@@ -293,9 +318,9 @@ class SpecialMarketsGenerator
     }
 
     /**
-     * Construction mathématique de secours (cotes réelles uniquement) pour les paliers Grosses cotes
-     * non retournés par l'IA : respecte exactement 5 à 9 sélections, cotes 1,25 à 2,10, 1 sélection
-     * par match, diversification de championnats, et la fourchette cible [27–35], [45–56] ou [55–68].
+     * Construction statistique serveur (Option A) : combine EXCLUSIVEMENT des petites cotes très sûres
+     * (1,08 à 1,42, probabilité ≥ 72 %, double convergence marché + modèle Poisson/forme/classement),
+     * 1 sélection max par match, triées par fiabilité statistique d'abord (jamais par hasard).
      *
      * @param array<int, array<string, mixed>> $fixtures
      * @param array<int, string> $skipTiers
@@ -303,112 +328,22 @@ class SpecialMarketsGenerator
      */
     public function buildServerCombines(array $fixtures, array $skipTiers = []): array
     {
-        $pool = [];
-
-        foreach ($fixtures as $fixture) {
-            $expected = $this->analyzer->expectedGoals($fixture['data'] ?? []);
-            $bestForMatch = null;
-
-            foreach ($fixture['selections'] ?? [] as $selection) {
-                $odd = round((float) ($selection['cote'] ?? 0), 2);
-                if ($odd < self::MIN_SELECTION_ODD || $odd > self::MAX_SELECTION_ODD) {
-                    continue;
-                }
-
-                $prob = $this->estimateSelectionProbability($selection, $fixture, $expected) ?? (1 / $odd * 0.96);
-                $prob = max(0.35, min(0.88, $prob));
-                $label = $this->selectionLabel($selection, $fixture);
-                $line = $this->selectionLine($selection);
-
-                $candidate = [
-                    'fixture_id' => $fixture['id'] ?? null,
-                    'event_id' => $fixture['event_id'] ?? null,
-                    'sport' => $fixture['sport'] ?? 'football',
-                    'championnat' => (string) ($fixture['competition'] ?? 'Football'),
-                    'match' => (string) ($fixture['match'] ?? ''),
-                    'home' => (string) ($fixture['home'] ?? ''),
-                    'away' => (string) ($fixture['away'] ?? ''),
-                    'kickoff' => $fixture['kickoff'] ?? null,
-                    'kickoff_at' => $fixture['kickoff_at'] ?? null,
-                    'selection_key' => $selection['key'] ?? null,
-                    'line' => $line,
-                    'marche' => $this->marketLabel((string) ($selection['key'] ?? '')),
-                    'pronostic' => $label,
-                    'cote' => $odd,
-                    'prob' => $prob,
-                    'probabilite_estimee' => (int) round($prob * 100),
-                    'justification' => sprintf(
-                        '%s — cote réelle %.2f, probabilité estimée à %d %%.',
-                        $label,
-                        $odd,
-                        (int) round($prob * 100),
-                    ),
-                ];
-
-                if ($bestForMatch === null || $candidate['prob'] > $bestForMatch['prob']) {
-                    $bestForMatch = $candidate;
-                }
-            }
-
-            if ($bestForMatch !== null) {
-                // On garde aussi une alternative un peu plus cotée sur ce match pour permettre d'atteindre 50/60.
-                $pool[] = $bestForMatch;
-            }
-        }
-
-        if (count($pool) < self::MIN_SELECTIONS) {
-            return [];
-        }
-
-        // Construit aussi un vivier par match avec toutes les sélections valides [1.25..2.10] triées par probabilité.
         $byMatch = [];
+
         foreach ($fixtures as $fixture) {
-            $expected = $this->analyzer->expectedGoals($fixture['data'] ?? []);
             $matchKey = $this->normalizeMatch((string) ($fixture['match'] ?? ''));
             if ($matchKey === '') {
                 continue;
             }
 
-            $options = [];
-            foreach ($fixture['selections'] ?? [] as $selection) {
-                $odd = round((float) ($selection['cote'] ?? 0), 2);
-                if ($odd < self::MIN_SELECTION_ODD || $odd > self::MAX_SELECTION_ODD) {
-                    continue;
-                }
-                $prob = $this->estimateSelectionProbability($selection, $fixture, $expected) ?? (1 / $odd * 0.96);
-                $prob = max(0.35, min(0.88, $prob));
-                $label = $this->selectionLabel($selection, $fixture);
-                $line = $this->selectionLine($selection);
-                $options[] = [
-                    'fixture_id' => $fixture['id'] ?? null,
-                    'event_id' => $fixture['event_id'] ?? null,
-                    'sport' => $fixture['sport'] ?? 'football',
-                    'championnat' => (string) ($fixture['competition'] ?? 'Football'),
-                    'match' => (string) ($fixture['match'] ?? ''),
-                    'home' => (string) ($fixture['home'] ?? ''),
-                    'away' => (string) ($fixture['away'] ?? ''),
-                    'kickoff' => $fixture['kickoff'] ?? null,
-                    'kickoff_at' => $fixture['kickoff_at'] ?? null,
-                    'selection_key' => $selection['key'] ?? null,
-                    'line' => $line,
-                    'marche' => $this->marketLabel((string) ($selection['key'] ?? '')),
-                    'pronostic' => $label,
-                    'cote' => $odd,
-                    'prob' => $prob,
-                    'probabilite_estimee' => (int) round($prob * 100),
-                    'justification' => sprintf(
-                        '%s — cote réelle %.2f, probabilité estimée à %d %%.',
-                        $label,
-                        $odd,
-                        (int) round($prob * 100),
-                    ),
-                ];
-            }
-
+            $options = $this->safeSelectionsForFixture($fixture);
             if ($options !== []) {
-                usort($options, fn ($a, $b) => $b['prob'] <=> $a['prob']);
                 $byMatch[$matchKey] = $options;
             }
+        }
+
+        if (count($byMatch) < self::MIN_SELECTIONS) {
+            return [];
         }
 
         $built = [];
@@ -417,7 +352,7 @@ class SpecialMarketsGenerator
                 continue;
             }
 
-            $picked = $this->searchTierCombo($byMatch, $spec['min'], $spec['max'], $spec['target']);
+            $picked = $this->searchTierCombo($byMatch, $spec);
 
             if ($picked === null) {
                 continue;
@@ -425,15 +360,17 @@ class SpecialMarketsGenerator
 
             $totalOdd = round(array_reduce($picked, fn ($carry, $s) => $carry * $s['cote'], 1.0), 2);
             $globalProb = round(array_reduce($picked, fn ($carry, $s) => $carry * $s['prob'], 1.0) * 100, 1);
+            $avgLegProb = round(array_sum(array_column($picked, 'probabilite_estimee')) / max(1, count($picked)));
 
             $built[] = [
                 'tier' => $tier,
                 'tier_label' => $spec['label'],
                 'cote_totale' => $totalOdd,
-                'probabilite_globale' => max(0.1, $globalProb),
+                'probabilite_globale' => max(0.5, $globalProb),
                 'risque' => $spec['default_risk'],
                 'selections' => array_map(fn ($s) => [
                     'fixture_id' => $s['fixture_id'],
+                    'league_id' => $s['league_id'] ?? null,
                     'event_id' => $s['event_id'],
                     'sport' => $s['sport'],
                     'competition' => $s['championnat'],
@@ -451,17 +388,214 @@ class SpecialMarketsGenerator
                     'justification' => $s['justification'],
                 ], $picked),
                 'points_de_vigilance' => sprintf(
-                    'Combiné %s (%d sélections, cote %.2f) : la probabilité globale estimée est de %.1f %%. Risque %s : misez petit.',
+                    'Combiné %s (%d petites cotes sûres · fiabilité moyenne %d %% par sélection · cote totale %.2f · probabilité globale %.1f %%). Misez raisonnablement.',
                     mb_strtolower($spec['label']),
                     count($picked),
+                    (int) $avgLegProb,
                     $totalOdd,
-                    max(0.1, $globalProb),
-                    $spec['default_risk'] === 'tres_eleve' ? 'très élevé' : 'élevé',
+                    max(0.5, $globalProb),
                 ),
             ];
         }
 
         return $built;
+    }
+
+    /**
+     * Filtre et classe les petites cotes statistiquement les plus sûres d'un match (1,08 à 1,42).
+     * Exige un consensus marché ≥ 70 %, une probabilité globale ≥ 72 % et aucune contradiction
+     * entre les modèles statistiques (Poisson / Highlightly) et le marché.
+     *
+     * @param array<string, mixed> $fixture
+     * @return array<int, array<string, mixed>>
+     */
+    private function safeSelectionsForFixture(array $fixture): array
+    {
+        $analysis = $this->analyzer->analyseFixture($fixture);
+        $data = $fixture['data'] ?? [];
+        $standings = $data['standings'] ?? null;
+        $form = $data['form'] ?? [];
+        $expected = $analysis['expected'] ?? null;
+        $options = [];
+
+        foreach ($analysis['selections'] ?? [] as $sel) {
+            $key = (string) ($sel['selection_key'] ?? '');
+            $odd = round((float) ($sel['cote'] ?? 0), 2);
+
+            if ($key === 'draw' || $odd < self::MIN_SELECTION_ODD || $odd > self::MAX_SELECTION_ODD) {
+                continue;
+            }
+
+            $prob = $sel['probabilite'] !== null ? (float) $sel['probabilite'] : null;
+            $marketProb = $sel['prob_marche'] !== null ? (float) $sel['prob_marche'] : null;
+            $poissonProb = $sel['prob_poisson'] !== null ? (float) $sel['prob_poisson'] : null;
+            $highlightlyProb = $sel['prob_highlightly'] !== null ? (float) $sel['prob_highlightly'] : null;
+            $bookmakers = (int) ($sel['bookmakers'] ?? 1);
+            $valeur = $sel['valeur'] !== null ? (float) $sel['valeur'] : -0.10;
+
+            if ($prob === null || $marketProb === null) {
+                continue;
+            }
+
+            if ($marketProb < self::MIN_MARKET_PROBABILITY || $prob < self::MIN_SAFE_PROBABILITY) {
+                continue;
+            }
+
+            // Exige un vrai appui statistique (Poisson ou Highlightly) OU un fort consensus bookmakers (≥ 4 bookmakers, ≥ 78 %).
+            $hasIndependentModel = $poissonProb !== null || $highlightlyProb !== null;
+            if (! $hasIndependentModel && ($bookmakers < 4 || $marketProb < 0.78)) {
+                continue;
+            }
+
+            // Rejette toute sélection où le modèle statistique contredit le marché (> 10 points en dessous).
+            if ($poissonProb !== null && ($marketProb - $poissonProb) > self::MAX_MODEL_DISAGREEMENT) {
+                continue;
+            }
+            if ($highlightlyProb !== null && ($marketProb - $highlightlyProb) > self::MAX_MODEL_DISAGREEMENT) {
+                continue;
+            }
+
+            // Rejette les cotes trop mal payées (pièges à grosse marge bookmaker).
+            if ($valeur < -0.09) {
+                continue;
+            }
+
+            // Score de sécurité statistique (priorité absolue à la fiabilité réelle).
+            $safety = $prob;
+            $statsReasons = [];
+
+            if ($poissonProb !== null && $poissonProb >= $marketProb - 0.03) {
+                $safety += 0.03;
+                $statsReasons[] = sprintf('Poisson %d %%', (int) round($poissonProb * 100));
+            } elseif ($poissonProb !== null) {
+                $statsReasons[] = sprintf('Poisson %d %%', (int) round($poissonProb * 100));
+            }
+
+            if ($highlightlyProb !== null && $highlightlyProb >= $marketProb - 0.03) {
+                $safety += 0.025;
+            }
+
+            if ($bookmakers >= 5) {
+                $safety += 0.015;
+            }
+
+            // Bonus marchés défensifs / à marge d'erreur (Double Chance, +1,5 buts, -3,5/-4,5 buts).
+            $line = $sel['line'] !== null ? (float) $sel['line'] : null;
+            $isLowVarianceMarket = in_array($key, ['home_draw', 'draw_away'], true)
+                || ($key === 'over' && $line !== null && $line <= 1.55)
+                || ($key === 'under' && $line !== null && $line >= 3.45);
+            if ($isLowVarianceMarket) {
+                $safety += 0.025;
+            }
+
+            // Vérification classement & forme récente pour les marchés liés à une équipe.
+            $homePos = (int) ($standings['home']['position'] ?? 0);
+            $awayPos = (int) ($standings['away']['position'] ?? 0);
+            if ($homePos > 0 && $awayPos > 0) {
+                if (in_array($key, ['home', 'home_draw'], true) && $homePos + 4 <= $awayPos) {
+                    $safety += 0.025;
+                    $statsReasons[] = sprintf('classement %de vs %de', $homePos, $awayPos);
+                } elseif (in_array($key, ['away', 'draw_away'], true) && $awayPos + 4 <= $homePos) {
+                    $safety += 0.025;
+                    $statsReasons[] = sprintf('classement %de vs %de', $awayPos, $homePos);
+                }
+            }
+
+            $formBonus = $this->formAlignmentBonus($key, $form);
+            $safety += $formBonus;
+            if ($formBonus > 0) {
+                $statsReasons[] = 'forme récente favorable';
+            }
+
+            if ($expected !== null && in_array($key, ['over', 'under'], true)) {
+                $totalXg = round((float) $expected['home'] + (float) $expected['away'], 2);
+                $statsReasons[] = sprintf('%.2f buts attendus', $totalXg);
+            }
+
+            $label = trim((string) ($sel['pronostic'] ?? '')) ?: $this->selectionLabel($sel, $fixture);
+            $probPct = (int) round(min(0.94, $prob) * 100);
+            $marketPct = (int) round(min(0.95, $marketProb) * 100);
+            $reasonSuffix = $statsReasons !== [] ? ' (' . implode(', ', array_slice($statsReasons, 0, 3)) . ')' : '';
+
+            $options[] = [
+                'fixture_id' => $sel['fixture_id'] ?? ($fixture['id'] ?? null),
+                'league_id' => $sel['league_id'] ?? ($fixture['league_id'] ?? null),
+                'event_id' => $sel['event_id'] ?? ($fixture['event_id'] ?? null),
+                'sport' => $sel['sport'] ?? ($fixture['sport'] ?? 'football'),
+                'championnat' => (string) ($sel['competition'] ?? ($fixture['competition'] ?? 'Football')),
+                'match' => (string) ($sel['match'] ?? ($fixture['match'] ?? '')),
+                'home' => (string) ($sel['home'] ?? ($fixture['home'] ?? '')),
+                'away' => (string) ($sel['away'] ?? ($fixture['away'] ?? '')),
+                'kickoff' => $sel['kickoff'] ?? ($fixture['kickoff'] ?? null),
+                'kickoff_at' => $sel['kickoff_at'] ?? ($fixture['kickoff_at'] ?? null),
+                'selection_key' => $key,
+                'line' => $line,
+                'marche' => $this->marketLabel($key),
+                'pronostic' => $label,
+                'cote' => $odd,
+                'prob' => min(0.94, $prob),
+                'prob_marche' => $marketProb,
+                'prob_poisson' => $poissonProb,
+                'valeur' => round($valeur, 3),
+                'safety_score' => round($safety, 4),
+                'probabilite_estimee' => $probPct,
+                'justification' => sprintf(
+                    '%s — petite cote solide %.2f · Marché %d %% · Modèle %d %%%s.',
+                    $label,
+                    $odd,
+                    $marketPct,
+                    $probPct,
+                    $reasonSuffix,
+                ),
+            ];
+        }
+
+        usort($options, fn ($a, $b) => ($b['safety_score'] <=> $a['safety_score']) ?: ($b['prob'] <=> $a['prob']));
+
+        return $options;
+    }
+
+    /**
+     * Petit bonus de sécurité si les 5 derniers matchs réels (gf/ga) confirment la sélection.
+     *
+     * @param array<string, mixed> $form
+     */
+    private function formAlignmentBonus(string $key, array $form): float
+    {
+        $tally = static function (mixed $games): array {
+            if (! is_array($games) || $games === []) {
+                return ['played' => 0, 'wins' => 0, 'losses' => 0];
+            }
+            $wins = 0;
+            $losses = 0;
+            $played = 0;
+            foreach ($games as $g) {
+                if (! is_array($g) || ! isset($g['gf'], $g['ga'])) {
+                    continue;
+                }
+                $played++;
+                if ((int) $g['gf'] > (int) $g['ga']) {
+                    $wins++;
+                } elseif ((int) $g['gf'] < (int) $g['ga']) {
+                    $losses++;
+                }
+            }
+
+            return ['played' => $played, 'wins' => $wins, 'losses' => $losses];
+        };
+
+        $home = $tally($form['home'] ?? null);
+        $away = $tally($form['away'] ?? null);
+
+        if (in_array($key, ['home', 'home_draw'], true) && $home['played'] >= 3 && $home['wins'] >= 3 && $home['losses'] <= 1) {
+            return 0.025;
+        }
+
+        if (in_array($key, ['away', 'draw_away'], true) && $away['played'] >= 3 && $away['wins'] >= 3 && $away['losses'] <= 1) {
+            return 0.025;
+        }
+
+        return 0.0;
     }
 
     /**
@@ -787,13 +921,23 @@ class SpecialMarketsGenerator
 
             $usedMatches[$matchKey] = true;
             $probPct = $this->parsePercent($item['probabilite_estimee'] ?? null) ?? (int) round(100 / $odd * 0.95);
-            $probPct = max(15, min(92, $probPct));
+            $probPct = max(15, min(94, $probPct));
+            // En stratégie Option A, chaque sélection retenue doit être statistiquement solide (≥ 70 %).
+            if ($probPct < 70) {
+                continue;
+            }
+
             $matched = $this->matchFixtureSelection($fixtureIndex[$matchKey] ?? null, $pronostic, $odd);
+            // Refuse toute sélection qui ne correspond pas à un vrai match + marché connu (pas d'invention IA).
+            if (empty($matched['selection_key']) || ($matched['selection_key'] ?? '') === 'draw') {
+                continue;
+            }
             $resolvedPronostic = $matched['pronostic'] ?? $pronostic;
             $resolvedMarche = trim((string) ($item['marche'] ?? '')) ?: ($matched['marche'] ?? '');
 
             $selections[] = [
                 'fixture_id' => $matched['fixture_id'] ?? null,
+                'league_id' => $matched['league_id'] ?? null,
                 'event_id' => $matched['event_id'] ?? null,
                 'sport' => $matched['sport'] ?? 'football',
                 'competition' => trim((string) ($item['championnat'] ?? ($matched['competition'] ?? ''))),
@@ -812,7 +956,7 @@ class SpecialMarketsGenerator
             ];
         }
 
-        if (count($selections) < self::MIN_SELECTIONS || count($selections) > self::MAX_SELECTIONS) {
+        if (count($selections) < $spec['min_legs'] || count($selections) > $spec['max_legs']) {
             return null;
         }
 
@@ -962,60 +1106,126 @@ class SpecialMarketsGenerator
     }
 
     /**
-     * Recherche une combinaison de 5 à 9 matchs distincts dont le produit des cotes tombe dans [min, max].
+     * Assemble un combiné Option A en classant d'abord les matchs par score de sécurité statistique
+     * (probabilité modèle + consensus marché + forme + classement), sans jamais choisir au hasard.
      *
      * @param array<string, array<int, array<string, mixed>>> $byMatch
+     * @param array{label: string, target: int, min: float, max: float, min_legs: int, max_legs: int, min_prob: float, default_risk: string} $spec
      * @return array<int, array<string, mixed>>|null
      */
-    private function searchTierCombo(array $byMatch, float $min, float $max, float $target): ?array
+    private function searchTierCombo(array $byMatch, array $spec): ?array
     {
-        $matches = array_values($byMatch);
+        $min = $spec['min'];
+        $max = $spec['max'];
+        $target = (float) $spec['target'];
+        $minLegs = $spec['min_legs'];
+        $maxLegs = $spec['max_legs'];
+        $minProb = $spec['min_prob'];
 
-        if (count($matches) < self::MIN_SELECTIONS) {
+        // Filtre les options répondant au seuil de fiabilité exigé par ce palier.
+        $filteredByMatch = [];
+        foreach ($byMatch as $matchKey => $options) {
+            $safe = array_values(array_filter($options, fn (array $o) => (float) $o['prob'] >= $minProb));
+            if ($safe !== []) {
+                $filteredByMatch[$matchKey] = $safe;
+            }
+        }
+
+        // Si le seuil strict du palier donne trop peu de matchs, on redescend au plancher sûr global (72 %).
+        if (count($filteredByMatch) < $minLegs) {
+            $filteredByMatch = $byMatch;
+        }
+
+        if (count($filteredByMatch) < $minLegs) {
             return null;
         }
 
-        // Préfère des sélections proches de la racine n-ième de la cible (ex. ~1.63 pour 7 matchs -> 30).
-        $best = null;
-        $bestScore = -INF;
+        // Pour chaque match, on prend d'abord son pari statistiquement le plus sûr (index 0).
+        $rankedMatches = [];
+        foreach ($filteredByMatch as $matchKey => $options) {
+            $rankedMatches[] = [
+                'match_key' => $matchKey,
+                'best' => $options[0],
+                'options' => $options,
+            ];
+        }
 
-        for ($count = self::MIN_SELECTIONS; $count <= min(self::MAX_SELECTIONS, count($matches)); $count++) {
-            $idealOdd = pow($target, 1 / $count);
-            $ranked = [];
+        // Tri strict par sécurité statistique décroissante (jamais par proximité avec une grosse cote !).
+        usort($rankedMatches, fn ($a, $b) => ($b['best']['safety_score'] <=> $a['best']['safety_score']) ?: ($b['best']['prob'] <=> $a['best']['prob']));
 
-            foreach ($matches as $options) {
-                $pick = $options[0];
-                $bestDist = INF;
-                foreach ($options as $option) {
-                    $dist = abs($option['cote'] - $idealOdd);
-                    if ($dist < $bestDist) {
-                        $bestDist = $dist;
-                        $pick = $option;
+        $bestCombo = null;
+        $bestComboScore = -INF;
+
+        // Teste plusieurs stratégies d'assemblage sur le haut du classement de sécurité :
+        // mode 0 = strictement les plus sûres d'abord ; mode 1 = léger équilibre sûreté/cote (sans quitter les choix ≥ 72 %).
+        foreach ([0, 1] as $mode) {
+            $selected = [];
+            $usedKeys = [];
+            $product = 1.0;
+
+            foreach ($rankedMatches as $entry) {
+                if (count($selected) >= $maxLegs) {
+                    break;
+                }
+
+                // En mode 0 : choix #1 le plus sûr du match. En mode 1 : choix le plus sûr avec cote >= 1.22 s'il existe.
+                $pick = $entry['best'];
+                if ($mode === 1 && $pick['cote'] < 1.22) {
+                    foreach ($entry['options'] as $opt) {
+                        if ($opt['cote'] >= 1.22 && $opt['prob'] >= self::MIN_SAFE_PROBABILITY) {
+                            $pick = $opt;
+                            break;
+                        }
                     }
                 }
-                $ranked[] = $pick;
+
+                $nextProduct = $product * $pick['cote'];
+
+                // Si ajouter ce match dépasse le plafond mais qu'on est encore sous le min, on cherche une plus petite cote sûre sur ce match.
+                if ($nextProduct > $max) {
+                    $smaller = null;
+                    foreach ($entry['options'] as $opt) {
+                        if ($product * $opt['cote'] <= $max) {
+                            $smaller = $opt;
+                            break;
+                        }
+                    }
+                    if ($smaller === null) {
+                        continue;
+                    }
+                    $pick = $smaller;
+                    $nextProduct = $product * $pick['cote'];
+                }
+
+                $selected[] = $pick;
+                $usedKeys[$entry['match_key']] = true;
+                $product = $nextProduct;
+
+                if (count($selected) >= $minLegs && $product >= $min && $product <= $max) {
+                    break;
+                }
             }
 
-            // Diversifie les championnats et favorise la meilleure probabilité à proximité de la cote idéale.
-            usort($ranked, fn ($a, $b) => ($b['prob'] - abs($b['cote'] - $idealOdd) * 0.25) <=> ($a['prob'] - abs($a['cote'] - $idealOdd) * 0.25));
-
-            $selected = array_slice($ranked, 0, $count);
-            $product = array_reduce($selected, fn ($carry, $s) => $carry * $s['cote'], 1.0);
-
-            // Ajustement fin : remplace une sélection par une autre option du même match si besoin pour rentrer dans [min, max].
+            // Si le produit reste sous $min malgré maxLegs atteint ou fin de liste, on ajuste prudemment
+            // une sélection vers une autre option SÛRE (≥ 72 %, ≤ 1,42) du même match pour rentrer dans [$min, $max].
             $attempts = 0;
-            while (($product < $min || $product > $max) && $attempts < 20) {
+            while ($product < $min && $attempts < 25 && count($selected) >= $minLegs) {
                 $attempts++;
                 $improved = false;
 
-                foreach ($selected as $idx => $current) {
-                    $mKey = $this->normalizeMatch($current['match']);
-                    foreach ($byMatch[$mKey] ?? [] as $alt) {
-                        $newProduct = ($product / $current['cote']) * $alt['cote'];
-                        if (abs($newProduct - $target) < abs($product - $target)) {
+                for ($idx = count($selected) - 1; $idx >= 0; $idx--) {
+                    $cur = $selected[$idx];
+                    $mKey = $this->normalizeMatch($cur['match']);
+                    foreach ($filteredByMatch[$mKey] ?? [] as $alt) {
+                        if ($alt['cote'] <= $cur['cote']) {
+                            continue;
+                        }
+                        $newProduct = ($product / $cur['cote']) * $alt['cote'];
+                        if ($newProduct <= $max && $newProduct > $product) {
                             $selected[$idx] = $alt;
                             $product = $newProduct;
                             $improved = true;
+                            break 2;
                         }
                     }
                 }
@@ -1025,19 +1235,21 @@ class SpecialMarketsGenerator
                 }
             }
 
-            if ($product >= $min && $product <= $max) {
+            if (count($selected) >= $minLegs && count($selected) <= $maxLegs && $product >= $min && $product <= $max) {
+                $globalProb = array_reduce($selected, fn ($carry, $s) => $carry * $s['prob'], 1.0);
+                $avgSafety = array_sum(array_column($selected, 'safety_score')) / count($selected);
                 $leagues = count(array_unique(array_column($selected, 'championnat')));
-                $avgProb = array_sum(array_column($selected, 'prob')) / $count;
-                $score = $avgProb * 10 + $leagues * 0.5 - abs($product - $target) * 0.05;
+                // Maximise la probabilité globale réelle + la sécurité moyenne + la diversification.
+                $score = ($globalProb * 100) + ($avgSafety * 12) + ($leagues * 0.25) - abs($product - $target) * 0.03;
 
-                if ($score > $bestScore) {
-                    $bestScore = $score;
-                    $best = $selected;
+                if ($score > $bestComboScore) {
+                    $bestComboScore = $score;
+                    $bestCombo = $selected;
                 }
             }
         }
 
-        return $best;
+        return $bestCombo;
     }
 
     /**
@@ -1153,6 +1365,7 @@ class SpecialMarketsGenerator
 
         $base = [
             'fixture_id' => $fixture['id'] ?? null,
+            'league_id' => $fixture['league_id'] ?? null,
             'event_id' => $fixture['event_id'] ?? null,
             'sport' => $fixture['sport'] ?? 'football',
             'competition' => $fixture['competition'] ?? '',
@@ -1253,7 +1466,7 @@ class SpecialMarketsGenerator
         return match (true) {
             str_contains($clean, 'equilibr') => 'equilibre',
             str_contains($clean, 'ambiti') => 'ambitieux',
-            str_contains($clean, 'risqu') => 'tres_risque',
+            str_contains($clean, 'risqu') || str_contains($clean, 'gros') => 'tres_risque',
             default => null,
         };
     }

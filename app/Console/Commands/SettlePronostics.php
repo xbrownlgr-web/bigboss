@@ -43,8 +43,8 @@ class SettlePronostics extends Command
         if ($this->option('date')) {
             $query->whereDate('match_date', Carbon::parse($this->option('date'))->toDateString());
         } else {
-            // Inutile de s'acharner sur de vieux combinés jamais terminés : fenêtre de 3 jours.
-            $query->whereDate('match_date', '>=', Carbon::today()->subDays(3)->toDateString())
+            // Fenêtre de 4 jours (inclut les combinés Grosses cotes étalés sur 48h).
+            $query->whereDate('match_date', '>=', Carbon::today()->subDays(4)->toDateString())
                 ->whereDate('match_date', '<=', Carbon::today()->toDateString());
         }
 
