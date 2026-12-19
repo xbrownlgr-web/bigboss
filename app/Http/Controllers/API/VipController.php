@@ -189,11 +189,12 @@ class VipController extends Controller
             return response()->json(['success' => false, 'message' => $exception->getMessage()], 422);
         }
 
-        // Mémorise le panier -> (utilisateur, niveau, durée) pour activer le VIP à la confirmation.
+        // Mémorise le panier -> (utilisateur, niveau, durée, montant) pour activer le VIP à la confirmation.
         Cache::put('maketou:cart:' . $result['cart_id'], [
             'user_id' => $request->user()->id,
             'level' => $validated['level'],
             'days' => $duration === 'week' ? 7 : 30,
+            'amount' => (int) ($result['amount'] ?? 0),
         ], now()->addDay());
 
         return response()->json([
@@ -249,7 +250,13 @@ class VipController extends Controller
             return false;
         }
 
-        $this->vip->grantPaid((int) $info['user_id'], (string) $info['level'], (int) ($info['days'] ?? 30));
+        $this->vip->grantPaid(
+            (int) $info['user_id'],
+            (string) $info['level'],
+            (int) ($info['days'] ?? 30),
+            isset($info['amount']) ? (int) $info['amount'] : null,
+            $cartId,
+        );
         Cache::put($key, [...$info, 'done' => true], now()->addDays(2));
 
         return true;
